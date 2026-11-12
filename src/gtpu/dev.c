@@ -267,6 +267,32 @@ err1:
     return -ENOMEM;
 }
 
+static void related_hash_free(struct gtp5g_dev *gtp, struct hlist_head *hash)
+{
+    struct pdr_node *pdr_node;
+    struct hlist_node *tmp;
+    int i;
+
+    for (i = 0; i < gtp->hash_size; i++) {
+        hlist_for_each_entry_safe(pdr_node, tmp, &hash[i], hlist) {
+            hlist_del(&pdr_node->hlist);
+            kfree(pdr_node);
+        }
+    }
+}
+
+/*
+ * Each delete walks a related hash into objects of another kind, so a kind is
+ * deleted, over all buckets, only while what it walks is still alive: the BAR
+ * delete walks the FARs of related_bar_hash, and the FAR, QER and URR deletes
+ * walk the pdr_nodes of related_{far,qer,urr}_hash into their PDRs. Deleting
+ * per bucket instead let an RCU grace period free a PDR of bucket i while
+ * bucket j > i was still being walked (the oops in find_urr_id_in_pdr at
+ * dellink with ~100k sessions left). The pdr_nodes, which no PDR delete
+ * removes, are freed before the PDRs; related_bar_hash links the FARs
+ * themselves and has nothing of its own to free. The _safe iterators are used
+ * because each delete unlinks the entry the loop stands on.
+ */
 void gtp5g_hashtable_free(struct gtp5g_dev *gtp)
 {
     struct pdr *pdr;
@@ -274,19 +300,33 @@ void gtp5g_hashtable_free(struct gtp5g_dev *gtp)
     struct qer *qer;
     struct bar *bar;
     struct urr *urr;
+    struct hlist_node *tmp;
     int i;
 
     for (i = 0; i < gtp->hash_size; i++) {
-        hlist_for_each_entry_rcu(far, &gtp->far_id_hash[i], hlist_id)
-            far_context_delete(far);
-        hlist_for_each_entry_rcu(qer, &gtp->qer_id_hash[i], hlist_id)
-            qer_context_delete(qer);
-        hlist_for_each_entry_rcu(pdr, &gtp->pdr_id_hash[i], hlist_id)
-            pdr_context_delete(pdr);
-        hlist_for_each_entry_rcu(bar, &gtp->bar_id_hash[i], hlist_id)
+        hlist_for_each_entry_safe(bar, tmp, &gtp->bar_id_hash[i], hlist_id)
             bar_context_delete(bar);
-        hlist_for_each_entry_rcu(urr, &gtp->urr_id_hash[i], hlist_id)
+        cond_resched();
+    }
+
+    for (i = 0; i < gtp->hash_size; i++) {
+        hlist_for_each_entry_safe(far, tmp, &gtp->far_id_hash[i], hlist_id)
+            far_context_delete(far);
+        hlist_for_each_entry_safe(qer, tmp, &gtp->qer_id_hash[i], hlist_id)
+            qer_context_delete(qer);
+        hlist_for_each_entry_safe(urr, tmp, &gtp->urr_id_hash[i], hlist_id)
             urr_context_delete(urr);
+        cond_resched();
+    }
+
+    related_hash_free(gtp, gtp->related_far_hash);
+    related_hash_free(gtp, gtp->related_qer_hash);
+    related_hash_free(gtp, gtp->related_urr_hash);
+
+    for (i = 0; i < gtp->hash_size; i++) {
+        hlist_for_each_entry_safe(pdr, tmp, &gtp->pdr_id_hash[i], hlist_id)
+            pdr_context_delete(pdr);
+        cond_resched();
     }
 
     synchronize_rcu();
