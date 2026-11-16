@@ -171,7 +171,10 @@ void set_pdr_qer_with_rate_null(struct qer *qer_with_rate, struct gtp5g_dev *gtp
     head = &gtp->related_qer_hash[str_hashfn(seid_qer_id_hexstr) % gtp->hash_size];
     hlist_for_each_entry_rcu(pdr_node, head, hlist) {
         pdr = pdr_node->pdr;
-        if (pdr != NULL) {
+        /* only a PDR policed by this very QER: the bucket also holds the PDRs
+         * of every other session whose QER key hashes here, and clearing
+         * theirs left those sessions unpoliced until they were set up again */
+        if (pdr != NULL && rcu_access_pointer(pdr->qer_with_rate) == qer_with_rate) {
             rcu_assign_pointer(pdr->qer_with_rate, NULL);
         }
     }
